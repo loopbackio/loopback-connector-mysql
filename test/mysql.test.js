@@ -8,6 +8,7 @@ const async = require('async');
 const should = require('./init.js');
 const sinon = require('sinon');
 const List = require('loopback-datasource-juggler/lib/list');
+const normalizeMySQLError = require('../lib/normalize-error.js');
 
 let Post, PostWithStringId, PostWithUniqueTitle, PostWithNumId, Student, db;
 
@@ -1126,6 +1127,49 @@ describe('mysql', function() {
         sql: 'WHERE (JSON_CONTAINS(`ids`, CAST(? as JSON)) OR JSON_CONTAINS(`ids`, CAST(? as JSON)))',
         params: [1, 2],
       });
+    });
+  });
+  describe('database error normalization', function() {
+    it('should normalize duplicate key error (1062) to UNIQUE_CONSTRAINT_VIOLATION', function() {
+      const mockErr = new Error('Duplicate entry');
+      mockErr.errno = 1062;
+      mockErr.code = 'ER_DUP_ENTRY';
+
+      const normalized = normalizeMySQLError(mockErr);
+
+      should.exist(normalized);
+      normalized.should.have.property(
+        'domainCode',
+        'UNIQUE_CONSTRAINT_VIOLATION',
+      );
+      // raw driver code is preserved
+      normalized.should.have.property('code', 'ER_DUP_ENTRY');
+    });
+
+    it('should normalize foreign key violation (1452) to FOREIGN_KEY_VIOLATION', function() {
+      const mockErr = new Error('Foreign Key constraint is failing');
+      mockErr.errno = 1452;
+      mockErr.code = 'ER_NO_REFERENCED_ROW_2';
+
+      const normalized = normalizeMySQLError(mockErr);
+
+      should.exist(normalized);
+      normalized.should.have.property('domainCode', 'FOREIGN_KEY_VIOLATION');
+      normalized.should.have.property('code', 'ER_NO_REFERENCED_ROW_2');
+    });
+
+    it('should normalize missing table error (1146) to TABLE_NOT_FOUND', function() {
+      const mockErr = new Error(
+        "Table 'myapp_test.NonExistentTable' doesn't exist",
+      );
+      mockErr.errno = 1146;
+      mockErr.code = 'ER_NO_SUCH_TABLE';
+
+      const normalized = normalizeMySQLError(mockErr);
+
+      should.exist(normalized);
+      normalized.should.have.property('domainCode', 'TABLE_NOT_FOUND');
+      normalized.should.have.property('code', 'ER_NO_SUCH_TABLE');
     });
   });
 

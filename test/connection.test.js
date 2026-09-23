@@ -142,6 +142,27 @@ describe('connections', function() {
       });
     });
   });
+
+  describe('connection error normalization', function() {
+    it('sets domainCode to CONNECTION_FAILURE on connection refusal', function(done) {
+      const dbConfig = {
+        host: '127.0.0.1',
+        port: 4,
+        lazyConnect: false,
+      };
+      const ds = new DataSource(mysqlConnector, dbConfig);
+
+      ds.on('error', function(err) {
+        // The normalizer must run on the getConnection / connect path,
+        // not only on executeSQL.
+        should.exist(err.domainCode);
+        err.domainCode.should.equal('CONNECTION_FAILURE');
+        // Raw driver code must be preserved on `code`.
+        err.code.should.equal('ECONNREFUSED');
+        done();
+      });
+    });
+  });
 });
 
 function charsetTest(test_set, test_collo, test_set_str, test_set_collo, done) {
