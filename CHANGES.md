@@ -1,4 +1,30 @@
-2026-11-13, Version 9.0.5
+2026-12-14, Version 9.1.0
+=========================
+
+ * chore: update dependency loopback-connector to ^8.0.6 (renovate[bot])
+
+ * chore: lock file maintenance (renovate[bot])
+
+ * chore: update dependency mysql2 to ^3.26.6 (renovate[bot])
+
+ * chore: update dependency loopback-datasource-juggler to ^7.0.6 (renovate[bot])
+
+ * chore: update dependency node to v26.15.0 (renovate[bot])
+
+ * chore: update dependency mysql2 to ^3.26.1 (renovate[bot])
+
+ * feat: add support for jsonContains operator on array fields (Muhammad Aaqil)
+
+ * chore: update dependency @commitlint/config-conventional to ^21.3.0 (renovate[bot])
+
+ * chore: update dependency loopback-datasource-juggler to ^7.0.5 (renovate[bot])
+
+ * chore: update actions/setup-node action to v7.2.0 (renovate[bot])
+
+ * chore: update dependency node to v26.14.0 (renovate[bot])
+
+
+2026-11-12, Version 9.0.5
 =========================
 
  * chore: update dependency loopback-connector to ^8.0.5 (renovate[bot])
