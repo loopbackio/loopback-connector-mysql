@@ -1076,38 +1076,64 @@ describe('mysql', function() {
     });
   });
 
-  context('jsonContains operator', function() {
-    let Customer;
+  context('collection-valued filters', function() {
+    let Customer, CustomerGroup;
 
     before(function(done) {
       // Define a test model with an array property to mimic referencesMany relation mapping.
       Customer = db.define('CustomerWithJson', {
         name: {type: String},
         ids: {type: [Number]},
+        codes: {type: [String]},
+        flags: {type: [Boolean]},
+        records: {type: [Object]},
+        dates: {type: [Date]},
+        genericArray: {type: Array},
       }, {
         forceId: false,
       });
-      db.automigrate(['CustomerWithJson'], done);
+      CustomerGroup = db.define('CustomerGroupWithJson', {
+        name: {type: String},
+        customerIds: {type: [Number]},
+      }, {
+        forceId: false,
+      });
+      CustomerGroup.referencesMany(Customer, {
+        as: 'customers',
+        foreignKey: 'customerIds',
+      });
+      db.automigrate(['CustomerWithJson', 'CustomerGroupWithJson'], done);
     });
 
     beforeEach(function(done) {
-      Customer.destroyAll(done);
+      async.parallel(
+        [
+          cb => Customer.destroyAll(cb),
+          cb => CustomerGroup.destroyAll(cb),
+        ],
+        done,
+      );
     });
 
     after(function(done) {
-      Customer.destroyAll(done);
+      async.parallel(
+        [
+          cb => Customer.destroyAll(cb),
+          cb => CustomerGroup.destroyAll(cb),
+        ],
+        done,
+      );
     });
 
-    it('should build where with jsonContains and match records', function(done) {
+    it('should match array elements with inq', function(done) {
       Customer.createAll([
         {name: 'Alice', ids: [1, 2]},
         {name: 'Bob', ids: [3, 4]},
       ], function(err) {
-        should.not.exist(err);
+        if (err) return done(err);
 
-        // Execute a find query leveraging the mapped jsonContains operator.
-        Customer.find({where: {ids: {jsonContains: [2]}}}, function(err, customers) {
-          should.not.exist(err);
+        Customer.find({where: {ids: {inq: [2]}}}, function(err, customers) {
+          if (err) return done(err);
           customers.should.have.property('length', 1);
           customers[0].name.should.equal('Alice');
           done();
@@ -1115,16 +1141,207 @@ describe('mysql', function() {
       });
     });
 
-    it('should support unit-level SQL building verification for jsonContains', function() {
-      // Verify that buildWhere constructs the exact MySQL-native JSON_CONTAINS syntax and parameter bindings.
+    it('should build collection inq and preserve scalar inq SQL', function() {
       const where = db.connector.buildWhere(
         'CustomerWithJson',
-        {ids: {jsonContains: [1, 2]}},
+        {ids: {inq: [1, 2]}},
       );
 
       where.toJSON().should.eql({
         sql: 'WHERE (JSON_CONTAINS(`ids`, CAST(? as JSON)) OR JSON_CONTAINS(`ids`, CAST(? as JSON)))',
-        params: [1, 2],
+        params: ['1', '2'],
+      });
+
+      const stringArrayWhere = db.connector.buildWhere(
+        'CustomerWithJson',
+        {codes: {inq: ['001', '004']}},
+      );
+      stringArrayWhere.toJSON().should.eql({
+        sql: 'WHERE (JSON_CONTAINS(`codes`, CAST(? as JSON)) OR JSON_CONTAINS(`codes`, CAST(? as JSON)))',
+        params: ['"001"', '"004"'],
+      });
+
+      const specialString = 'a"\\b';
+      db.connector.buildWhere(
+        'CustomerWithJson',
+        {codes: {inq: [specialString]}},
+      ).toJSON().params.should.eql([JSON.stringify(specialString)]);
+
+      const scalarWhere = db.connector.buildWhere(
+        'CustomerWithJson',
+        {name: {inq: ['Alice', 'Bob']}},
+      );
+      scalarWhere.toJSON().should.eql({
+        sql: 'WHERE `name` IN (?,?)',
+        params: ['Alice', 'Bob'],
+      });
+
+      for (const filter of [
+        {ids: {inq: []}},
+        {ids: {inq: [null]}},
+        {ids: {inq: ['invalid-number']}},
+        {dates: {inq: [new Date('invalid-date')]}},
+      ]) {
+        db.connector.buildWhere('CustomerWithJson', filter).toJSON().should.eql({
+          sql: 'WHERE 1 = 0',
+          params: [],
+        });
+      }
+
+      db.connector.buildWhere(
+        'CustomerWithJson',
+        {ids: {inq: [null, 2]}},
+      ).toJSON().params.should.eql(['2']);
+
+      db.connector.buildWhere(
+        'CustomerWithJson',
+        {flags: {inq: [true, false, '1', '0']}},
+      ).toJSON().params.should.eql(['true', 'false', 'true', 'false']);
+
+      db.connector.buildWhere(
+        'CustomerWithJson',
+        {records: {inq: [{id: 1}]}},
+      ).toJSON().params.should.eql(['{"id":1}']);
+
+      const date = new Date('2024-01-02T03:04:05.000Z');
+      db.connector.buildWhere(
+        'CustomerWithJson',
+        {dates: {inq: [date]}},
+      ).toJSON().params.should.eql(['"2024-01-02T03:04:05.000Z"']);
+
+      db.connector.buildWhere(
+        'CustomerWithJson',
+        {genericArray: {inq: [2]}},
+      ).toJSON().sql.should.containEql('JSON_CONTAINS');
+
+      const listExpression = db.connector.buildExpression(
+        '`numberList`',
+        'inq',
+        ['2'],
+        {type: List, itemType: Number},
+      );
+      listExpression.toJSON().params.should.eql(['2']);
+    });
+
+    it('should support inq for JSON array properties and preserve scalar behavior', function(done) {
+      Customer.createAll([
+        {name: 'Alice', ids: [1, 2], codes: ['001', 'x']},
+        {name: 'Bob', ids: [3, 4], codes: ['002', '004']},
+        {name: 'Carol', ids: [5], codes: ['005']},
+      ], function(err) {
+        if (err) return done(err);
+
+        async.parallel(
+          [
+            cb => Customer.find({where: {ids: {inq: [2, 4]}}, order: 'name'}, cb),
+            cb => Customer.find({where: {ids: {inq: [null, 2]}}, order: 'name'}, cb),
+            cb => Customer.find({where: {ids: {inq: [6, 7]}}}, cb),
+            cb => Customer.find({where: {codes: {inq: ['001', '004']}}, order: 'name'}, cb),
+            cb => Customer.find({where: {codes: {inq: ['006', '007']}}}, cb),
+            cb => Customer.find({where: {name: {inq: ['Alice', 'Carol']}}, order: 'name'}, cb),
+            cb => Customer.find({where: {ids: {inq: []}}}, cb),
+          ],
+          function(findErr, [byIds, mixedNullAndId, noIds,
+            byCodes, noCodes, byNames, empty]) {
+            if (findErr) return done(findErr);
+
+            byIds.map(customer => customer.name).should.eql(['Alice', 'Bob']);
+            mixedNullAndId.map(customer => customer.name).should.eql(['Alice']);
+            noIds.should.be.empty();
+            byCodes.map(customer => customer.name).should.eql(['Alice', 'Bob']);
+            noCodes.should.be.empty();
+            byNames.map(customer => customer.name).should.eql(['Alice', 'Carol']);
+            empty.should.be.empty();
+
+            const where = db.connector.buildWhere(
+              'CustomerWithJson',
+              {ids: {inq: [1, 2]}},
+            );
+            where.toJSON().should.eql({
+              sql: 'WHERE (JSON_CONTAINS(`ids`, CAST(? as JSON)) OR ' +
+                'JSON_CONTAINS(`ids`, CAST(? as JSON)))',
+              params: ['1', '2'],
+            });
+            done();
+          },
+        );
+      });
+    });
+
+    it('should support boolean, object, date, and generic collection values', function(done) {
+      const date = new Date('2024-01-02T03:04:05.000Z');
+      Customer.createAll([
+        {
+          name: 'First',
+          flags: [true, false],
+          records: [{id: 1, name: 'A'}, {id: 2, name: 'B'}],
+          dates: [date],
+          genericArray: [1, '001'],
+        },
+        {
+          name: 'Second',
+          flags: [false],
+          records: [{id: 2}],
+          dates: [new Date('2024-02-03T04:05:06.000Z')],
+          genericArray: [null],
+        },
+        {
+          name: 'Empty collections',
+          flags: [],
+          records: [],
+          dates: [],
+          genericArray: [],
+        },
+      ], function(err) {
+        if (err) return done(err);
+
+        async.parallel(
+          [
+            cb => Customer.find({where: {flags: {inq: [true]}}, fields: ['name']}, cb),
+            cb => Customer.find({where: {flags: {inq: [false]}}, fields: ['name'], order: 'name'}, cb),
+            cb => Customer.find({where: {records: {inq: [{id: 1}]}}, fields: ['name']}, cb),
+            cb => Customer.find({where: {records: {inq: [{id: 99}]}}, fields: ['name']}, cb),
+            cb => Customer.find({where: {dates: {inq: [date]}}, fields: ['name']}, cb),
+            cb => Customer.find({where: {genericArray: {inq: [1]}}, fields: ['name']}, cb),
+            cb => Customer.find({where: {genericArray: {inq: [null]}}, fields: ['name']}, cb),
+          ],
+          function(findErr, [trueFlags, falseFlags, partialObject, noObject,
+            byDate, byGenericArray, nullCandidate]) {
+            if (findErr) return done(findErr);
+
+            trueFlags.map(customer => customer.name).should.eql(['First']);
+            falseFlags.map(customer => customer.name).should.eql(['First', 'Second']);
+            partialObject.map(customer => customer.name).should.eql(['First']);
+            noObject.should.be.empty();
+            byDate.map(customer => customer.name).should.eql(['First']);
+            byGenericArray.map(customer => customer.name).should.eql(['First']);
+            nullCandidate.should.be.empty();
+            done();
+          },
+        );
+      });
+    });
+
+    it('should work through referencesMany with array-backed foreign keys', function(done) {
+      Customer.createAll([
+        {name: 'First'},
+        {name: 'Second'},
+        {name: 'Third'},
+      ], function(err, customers) {
+        if (err) return done(err);
+
+        CustomerGroup.create({
+          name: 'Selected customers',
+          customerIds: [customers[0].id, customers[2].id],
+        }, function(groupErr, group) {
+          if (groupErr) return done(groupErr);
+
+          group.customers({order: 'id ASC'}, function(relationErr, members) {
+            if (relationErr) return done(relationErr);
+            members.map(customer => customer.name).should.eql(['First', 'Third']);
+            done();
+          });
+        });
       });
     });
   });
